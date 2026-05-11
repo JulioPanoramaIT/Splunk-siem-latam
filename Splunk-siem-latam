@@ -1,0 +1,208 @@
+# splunk-siem-latam
+
+**Arquitectura Splunk para SIEM enterprise en México y LATAM**
+
+> Contenido técnico-consultivo para arquitectos de seguridad, SOC Managers y CISOs que evalúan, implementan o maduran una plataforma Splunk en entornos enterprise.
+
+---
+
+## ¿Por qué este repositorio existe?
+
+La mayoría de las implementaciones Splunk en LATAM no fallan por falta de tecnología.
+Fallan por falta de arquitectura, falta de casos de uso priorizados y falta de alineación entre lo que el SOC necesita ver y lo que el negocio necesita responder.
+
+Este repositorio documenta patrones reales de arquitectura, correlaciones útiles y un framework para medir madurez — no para vender licencias, sino para que quien trabaje con Splunk lo haga con criterio.
+
+---
+
+## Contenido
+
+```
+splunk-siem-latam/
+├── arquitectura/
+│   ├── splunk-enterprise-reference-architecture.md
+│   ├── splunk-cloud-vs-onprem-decision-guide.md
+│   ├── sizing-guide-enterprise.md
+│   └── diagrams/
+│       ├── splunk-indexer-cluster.png
+│       ├── splunk-data-flow.png
+│       └── splunk-soar-integration.png
+├── casos-de-uso/
+│   ├── fsi-use-cases.md
+│   ├── retail-use-cases.md
+│   ├── manufactura-use-cases.md
+│   └── telco-use-cases.md
+├── spl/
+│   ├── deteccion-lateral-movement.spl
+│   ├── anomalia-autenticacion.spl
+│   ├── exfiltracion-datos.spl
+│   └── sla-soc-dashboard.spl
+├── madurez/
+│   ├── soc-maturity-assessment.md
+│   └── splunk-maturity-model.md
+├── integraciones/
+│   ├── splunk-crowdstrike-integration.md
+│   ├── splunk-soar-playbooks.md
+│   └── splunk-opentelemetry-hec.md
+└── cheatsheets/
+    ├── spl-cheatsheet.md
+    └── splunk-admin-cheatsheet.md
+```
+
+---
+
+## Arquitectura de referencia
+
+### Splunk Enterprise — Cluster de producción
+
+```
+                    ┌─────────────────────────────────────┐
+                    │         FUENTES DE DATOS            │
+                    │  Endpoints · Cloud · Redes · Apps   │
+                    └──────────────┬──────────────────────┘
+                                   │ HEC / Syslog / API
+                    ┌──────────────▼──────────────────────┐
+                    │        HEAVY FORWARDERS              │
+                    │   Parsing · Filtering · Routing     │
+                    └──────────────┬──────────────────────┘
+                                   │
+          ┌────────────────────────┼────────────────────────┐
+          ▼                        ▼                        ▼
+   ┌─────────────┐         ┌─────────────┐         ┌─────────────┐
+   │  INDEXER 1  │         │  INDEXER 2  │         │  INDEXER 3  │
+   │  (bucket)   │         │  (bucket)   │         │  (bucket)   │
+   └──────┬──────┘         └──────┬──────┘         └──────┬──────┘
+          └────────────────────────┼────────────────────────┘
+                                   │
+                    ┌──────────────▼──────────────────────┐
+                    │         SEARCH HEAD CLUSTER          │
+                    │  Dashboards · Alerts · ESCU · ES     │
+                    └──────────────┬──────────────────────┘
+                                   │
+          ┌────────────────────────┼────────────────────────┐
+          ▼                        ▼                        ▼
+   ┌─────────────┐         ┌─────────────┐         ┌─────────────┐
+   │  SOC Team   │         │   CrowdStr  │         │    SOAR     │
+   │ (analysts)  │         │  Integration│         │ (playbooks) │
+   └─────────────┘         └─────────────┘         └─────────────┘
+```
+
+---
+
+## SPL — Ejemplos de detecciones reales
+
+### Detección de movimiento lateral (Pass-the-Hash)
+
+```spl
+index=windows EventCode=4624 Logon_Type=3
+| where NOT (src_ip="127.0.0.1" OR src_ip="::1")
+| stats count by src_ip, dest, user, Logon_Type
+| where count > 5
+| eval risk="lateral_movement_candidate"
+| table _time, src_ip, dest, user, count, risk
+```
+
+### Anomalía en autenticación fuera de horario
+
+```spl
+index=windows EventCode=4624
+| eval hour=strftime(_time, "%H")
+| where hour < 6 OR hour > 22
+| stats count by user, src_ip, dest
+| where count > 3
+| eval alert="after_hours_auth_anomaly"
+```
+
+### Detección de exfiltración por volumen
+
+```spl
+index=network sourcetype=firewall action=allowed
+| stats sum(bytes_out) as total_out by src_ip, dest_ip
+| eval total_out_gb = round(total_out/1073741824, 2)
+| where total_out_gb > 1
+| sort -total_out_gb
+| eval risk = if(total_out_gb > 5, "HIGH", "MEDIUM")
+```
+
+---
+
+## Modelo de madurez SOC con Splunk
+
+| Nivel | Capacidad | Indicadores |
+|-------|-----------|-------------|
+| **L1 — Reactivo** | Búsqueda manual, alertas básicas | Logs centralizados, dashboards operativos |
+| **L2 — Correlación** | Reglas de correlación, ESCU activo | Use cases por industria, reducción de falsos positivos |
+| **L3 — Proactivo** | Threat hunting, anomaly detection | SPL avanzado, UBA, behavioral baselines |
+| **L4 — Automatizado** | SOAR integrado, respuesta automática | Playbooks activos, MTTR < 15 min |
+| **L5 — Adaptativo** | ML, AI-driven detection, ciclo continuo | Modelos entrenados, mejora continua medida |
+
+**La mayoría de los SOC enterprise en LATAM operan en L1-L2.**
+El salto a L3 no requiere más tecnología — requiere casos de uso priorizados por riesgo real.
+
+---
+
+## Casos de uso por industria
+
+### Banca y Finanzas (FSI)
+- Detección de fraude interno (acceso a cuentas fuera de patrón)
+- Monitoreo de acceso privilegiado (PAM + Splunk)
+- Compliance: PCI-DSS, CNBV reporting
+- Correlación de alertas SWIFT con eventos de red
+
+### Retail y e-Commerce
+- Detección de scraping y abuso de API
+- Monitoreo de transacciones anómalas
+- Visibilidad en POS y endpoints
+- Detección de credential stuffing
+
+### Manufactura
+- OT/IT convergence: monitoreo de redes industriales
+- Detección de acceso no autorizado a sistemas SCADA
+- Continuidad operacional: alertas de disponibilidad
+- Correlación de eventos físicos y lógicos
+
+---
+
+## Integraciones clave
+
+### Splunk + CrowdStrike Falcon
+```
+CrowdStrike Falcon → Splunk Add-on for CrowdStrike → Splunk ES
+- Eventos de detección EDR en Splunk ES
+- Correlación de IOCs con eventos de red
+- Enriquecimiento de alertas con contexto de endpoint
+```
+
+### Splunk + OpenTelemetry
+```
+Aplicaciones → OTel Collector → HEC (HTTP Event Collector) → Splunk
+- Traces, metrics y logs unificados
+- Correlación APM + seguridad
+- Visibilidad full-stack en un solo panel
+```
+
+---
+
+## Preguntas que este repositorio ayuda a responder
+
+> *¿Cuánto está costando operacionalmente la falta de visibilidad en nuestro entorno?*
+
+> *¿Nuestro Splunk actual detecta lo que necesitamos detectar, o solo almacena logs?*
+
+> *¿Cómo medimos si nuestro SOC está respondiendo más rápido este trimestre que el anterior?*
+
+> *¿Qué casos de uso de detección son prioritarios para nuestra industria?*
+
+---
+
+## Sobre el autor
+
+**Julio Perdomo** — Enterprise Technology Advisor · Observabilidad y Seguridad · México y LATAM
+
+Trabajo con organizaciones enterprise que evalúan o maduran plataformas Splunk, ayudando a alinear la arquitectura técnica con los objetivos de negocio y los requerimientos regulatorios de la región.
+
+[LinkedIn](https://linkedin.com/in/julio-cesar-perdomo) · [GitHub](https://github.com/julioperdomo)
+
+---
+
+*Este repositorio es contenido técnico-consultivo de referencia. No es documentación oficial de Splunk Inc.*
